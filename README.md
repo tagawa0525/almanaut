@@ -374,6 +374,8 @@ API, and CSV import:
 A **port** is a physical network port on a host (a NIC port) or on a hardware
 item (a switch/router port). Connect two ports by setting **Connected to** on
 one side only — the link shows on both ports and on both owners' detail pages.
+Links are exclusive: connecting to an already-connected port re-patches it,
+disconnecting the old link, so every port is in at most one link.
 A host port can optionally be attributed to a **NIC** (onboard or expansion
 card); deleting the NIC keeps the ports and just clears the attribution. The
 new-port page can also bulk-generate "Port 1..N" for an owner, skipping names
