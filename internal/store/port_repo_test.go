@@ -124,6 +124,123 @@ func TestPortRepoDeleteClearsPeerPointers(t *testing.T) {
 	}
 }
 
+// Connecting a port to an already-claimed peer re-patches the link: the
+// previous claimant is disconnected so every port stays in at most one link.
+func TestPortRepoConnectStealsClaimedPeer(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewPortRepo(db)
+	a, err := repo.Create(domain.Port{OwnerType: "hardware", OwnerID: 1, Name: "Port 1"})
+	if err != nil {
+		t.Fatalf("create a: %v", err)
+	}
+	b, err := repo.Create(domain.Port{OwnerType: "host", OwnerID: 1, Name: "eth0", PeerPortID: a})
+	if err != nil {
+		t.Fatalf("create b: %v", err)
+	}
+	c, err := repo.Create(domain.Port{OwnerType: "host", OwnerID: 2, Name: "eth0", PeerPortID: a})
+	if err != nil {
+		t.Fatalf("create c: %v", err)
+	}
+	gotB, err := repo.Get(b)
+	if err != nil {
+		t.Fatalf("get b: %v", err)
+	}
+	if gotB.PeerPortID != 0 || gotB.PeerID != 0 {
+		t.Fatalf("previous claimant should be disconnected: %+v", gotB)
+	}
+	gotA, err := repo.Get(a)
+	if err != nil {
+		t.Fatalf("get a: %v", err)
+	}
+	if gotA.PeerID != c {
+		t.Fatalf("peer should now be the new claimant %d, got %d", c, gotA.PeerID)
+	}
+}
+
+// Connecting to a peer that stores its own outgoing link clears that link.
+func TestPortRepoConnectClearsPeerOutgoingLink(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewPortRepo(db)
+	q, err := repo.Create(domain.Port{OwnerType: "hardware", OwnerID: 1, Name: "Port 1"})
+	if err != nil {
+		t.Fatalf("create q: %v", err)
+	}
+	p, err := repo.Create(domain.Port{OwnerType: "hardware", OwnerID: 1, Name: "Port 2", PeerPortID: q})
+	if err != nil {
+		t.Fatalf("create p: %v", err)
+	}
+	y, err := repo.Create(domain.Port{OwnerType: "host", OwnerID: 1, Name: "eth0", PeerPortID: p})
+	if err != nil {
+		t.Fatalf("create y: %v", err)
+	}
+	gotQ, err := repo.Get(q)
+	if err != nil {
+		t.Fatalf("get q: %v", err)
+	}
+	if gotQ.PeerID != 0 {
+		t.Fatalf("old peer of p should be disconnected: %+v", gotQ)
+	}
+	gotP, err := repo.Get(p)
+	if err != nil {
+		t.Fatalf("get p: %v", err)
+	}
+	if gotP.PeerID != y {
+		t.Fatalf("p should now link to %d, got %d", y, gotP.PeerID)
+	}
+}
+
+// Re-pointing a port clears stale reverse links at it, and re-saving an
+// unchanged link keeps it.
+func TestPortRepoUpdateRewiresStaleReverse(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewPortRepo(db)
+	x, err := repo.Create(domain.Port{OwnerType: "host", OwnerID: 1, Name: "eth0"})
+	if err != nil {
+		t.Fatalf("create x: %v", err)
+	}
+	if _, err := repo.Create(domain.Port{OwnerType: "hardware", OwnerID: 1, Name: "Port 1", PeerPortID: x}); err != nil {
+		t.Fatalf("create c: %v", err)
+	}
+	p2, err := repo.Create(domain.Port{OwnerType: "hardware", OwnerID: 2, Name: "Port 1"})
+	if err != nil {
+		t.Fatalf("create p2: %v", err)
+	}
+
+	// Saving x with an unchanged (zero) pointer must not touch the link
+	// stored on the other side.
+	gotX, err := repo.Get(x)
+	if err != nil {
+		t.Fatalf("get x: %v", err)
+	}
+	if err := repo.Update(domain.Port{ID: x, OwnerType: "host", OwnerID: 1, Name: "eth0"}); err != nil {
+		t.Fatalf("no-op update: %v", err)
+	}
+	if after, _ := repo.Get(x); after.PeerID != gotX.PeerID {
+		t.Fatalf("no-op save must keep the other side's link: %+v", after)
+	}
+
+	// Re-pointing x at p2 must disconnect the stale reverse claim.
+	if err := repo.Update(domain.Port{ID: x, OwnerType: "host", OwnerID: 1, Name: "eth0", PeerPortID: p2}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	afterX, err := repo.Get(x)
+	if err != nil {
+		t.Fatalf("get x after: %v", err)
+	}
+	if afterX.PeerID != p2 {
+		t.Fatalf("x should link to p2, got %d", afterX.PeerID)
+	}
+	items, err := repo.List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	for _, p := range items {
+		if p.ID != x && p.PeerPortID == x {
+			t.Fatalf("stale reverse link survived on port %d", p.ID)
+		}
+	}
+}
+
 // "Port 2" must sort before "Port 10" (length-then-name natural order).
 func TestPortRepoListNaturalOrder(t *testing.T) {
 	db := newTestDB(t)
